@@ -135,6 +135,9 @@ func TestRegenerateAccessToken(t *testing.T) {
 	assert.NotEqual(t, before.TokenHash, regenerated.TokenHash)
 	assert.NotEmpty(t, regenerated.Token)
 
+	// A pending timestamp from the old token must not mark its replacement as used.
+	assert.NoError(t, auth_model.TouchAccessToken(t.Context(), before.ID, before.TokenSalt, before.UpdatedUnix+1, before.UpdatedUnix))
+
 	// the old token value must stop authenticating, even though it was cached as successful above
 	_, err = auth_model.GetAccessTokenBySHA(t.Context(), oldToken)
 	assert.Error(t, err)
@@ -145,6 +148,11 @@ func TestRegenerateAccessToken(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, before.ID, found.ID)
 	assert.Equal(t, before.UpdatedUnix, found.UpdatedUnix)
+
+	used := max(found.CreatedUnix, found.UpdatedUnix) + 1
+	assert.NoError(t, auth_model.TouchAccessToken(t.Context(), found.ID, found.TokenSalt, used, used-1))
+	assert.NoError(t, auth_model.TouchAccessToken(t.Context(), found.ID, found.TokenSalt, used+1, used-1))
+	unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: found.ID, UpdatedUnix: used})
 
 	// wrong owner
 	_, err = auth_model.RegenerateAccessToken(t.Context(), before.ID, before.UID+1)

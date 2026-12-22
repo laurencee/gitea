@@ -152,6 +152,15 @@ func (opts ListAccessTokensOptions) ToOrders() string {
 	return "created_unix DESC"
 }
 
+// Regenerating a token changes its salt but preserves its ID.
+func TouchAccessToken(ctx context.Context, id int64, salt string, used, cutoff timeutil.TimeStamp) error {
+	_, err := db.GetEngine(ctx).
+		Where("id = ? AND token_salt = ?", id, salt).
+		And("(updated_unix <= created_unix OR updated_unix <= ?)", cutoff).
+		Cols("updated_unix").NoAutoTime().Update(&AccessToken{UpdatedUnix: used})
+	return err
+}
+
 // UpdateAccessToken updates information of access token.
 func UpdateAccessToken(ctx context.Context, t *AccessToken) error {
 	_, err := db.GetEngine(ctx).ID(t.ID).AllCols().Update(t)

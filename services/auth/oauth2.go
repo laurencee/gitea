@@ -17,7 +17,6 @@ import (
 	"gitea.dev/modules/auth/httpauth"
 	"gitea.dev/modules/log"
 	"gitea.dev/modules/setting"
-	"gitea.dev/modules/timeutil"
 	"gitea.dev/modules/util"
 	"gitea.dev/services/actions"
 	"gitea.dev/services/oauth2_provider"
@@ -140,10 +139,7 @@ func (o *OAuth2) userFromToken(ctx context.Context, tokenSHA string, store DataS
 		return nil, err
 	}
 
-	t.UpdatedUnix = timeutil.TimeStampNow()
-	if err = auth_model.UpdateAccessToken(ctx, t); err != nil {
-		log.Error("UpdateAccessToken: %v", err)
-	}
+	recordTokenUse(ctx, t)
 	store.GetData()["ApiTokenScope"] = t.Scope
 	setAuthCredential(store, credentialAccessToken, t.ID)
 	return user_model.GetUserByID(ctx, t.UID)

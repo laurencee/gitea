@@ -28,6 +28,7 @@ import (
 	"gitea.dev/routers"
 	"gitea.dev/routers/install"
 	"gitea.dev/services/audit"
+	"gitea.dev/services/auth"
 
 	"github.com/felixge/fgprof"
 	"github.com/urfave/cli/v3"
@@ -205,6 +206,8 @@ func serveInstalled(c *cli.Command) error {
 	}
 
 	routers.InitWebInstalled(graceful.GetManager().HammerContext())
+	stopTokenUsageWriter := auth.StartTokenUsageWriter()
+	defer stopTokenUsageWriter()
 
 	// We check that AppDataPath exists here (it should have been created during installation)
 	// We can't check it in `InitWebInstalled`, because some integration tests
