@@ -355,6 +355,9 @@ func UploadHandler(ctx *context.Context) {
 				if hex.EncodeToString(hash.Sum(nil)) != p.Oid {
 					return lfs_module.ErrHashMismatch
 				}
+			} else {
+				_, err = git_model.NewLFSMetaObject(ctx, repository.ID, p)
+				return err
 			}
 		} else if errors.Is(err, fs.ErrNotExist) {
 			// not exist, store it into the store
@@ -366,8 +369,7 @@ func UploadHandler(ctx *context.Context) {
 			log.Error("Unable to check LFS OID[%s] stat. Error: %v", p.Oid, err)
 			return err
 		}
-		_, err = git_model.NewLFSMetaObject(ctx, repository.ID, p)
-		return err
+		return registerUpload(ctx, repository.ID, p)
 	}
 
 	defer ctx.Req.Body.Close()
