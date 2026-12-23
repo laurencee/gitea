@@ -78,7 +78,7 @@ func (l *LocalStorage) Save(path string, r io.Reader, size int64) (int64, error)
 	if err := os.MkdirAll(l.tmpdir, os.ModePerm); err != nil {
 		return 0, err
 	}
-	tmp, err := os.CreateTemp(l.tmpdir, "upload-*")
+	tmp, err := createUploadFile(l.tmpdir)
 	if err != nil {
 		return 0, err
 	}
@@ -94,6 +94,12 @@ func (l *LocalStorage) Save(path string, r io.Reader, size int64) (int64, error)
 		// The caller reports the file as stored, so it must survive a power loss.
 		err = tmp.Sync()
 	}
+	if err == nil {
+		err = util.RenameWithRetry(tmp.Name(), p)
+	}
+	if err == nil {
+		err = syncRenamed(tmp, l.dir, p)
+	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
@@ -101,12 +107,6 @@ func (l *LocalStorage) Save(path string, r io.Reader, size int64) (int64, error)
 		return 0, err
 	}
 
-	if err := util.RenameWithRetry(tmp.Name(), p); err != nil {
-		return 0, err
-	}
-	if err := syncRenamed(l.dir, p); err != nil {
-		return 0, err
-	}
 	// Golang's tmp file (os.CreateTemp) always have 0o600 mode, so we need to change the file to follow the umask (as what Create/MkDir does)
 	// but we don't want to make these files executable - so ensure that we mask out the executable bits
 	if err := util.ApplyUmask(p, os.ModePerm&0o666); err != nil {

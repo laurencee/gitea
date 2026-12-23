@@ -31,14 +31,19 @@ func TestPacksOutsideMultiPackIndex(t *testing.T) {
 
 	addPack("")
 	addPack("from refs/heads/main^0\n")
-	assert.Equal(t, 2, outside())
+	addPack("from refs/heads/main^0\n")
+	assert.Equal(t, 3, outside())
 
-	require.NoError(t, WriteMultiPackIndex(t.Context(), mockRepository(repoDir)))
+	require.NoError(t, RepackGeometric(t.Context(), mockRepository(repoDir)))
 	assert.Equal(t, 0, outside())
+	packs, err := filepath.Glob(filepath.Join(repoDir, "objects", "pack", "*.pack"))
+	require.NoError(t, err)
+	merged := len(packs)
+	assert.Less(t, merged, 3)
 
 	addPack("from refs/heads/main^0\n")
 	assert.Equal(t, 1, outside())
 
 	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "objects", "pack", "multi-pack-index"), []byte("bad"), 0o644))
-	assert.Equal(t, 3, outside())
+	assert.Equal(t, merged+1, outside())
 }

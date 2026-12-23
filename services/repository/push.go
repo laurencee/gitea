@@ -78,6 +78,7 @@ func pushQueueHandleUpdates(optsList []*repo_module.PushUpdateOptions) error {
 	if err != nil {
 		return fmt.Errorf("OpenRepository[%s]: %w", repo.FullName(), err)
 	}
+	defer repackGeometric(ctx, repo) // after the repository's Git process has exited: packs it holds open cannot be deleted
 	defer gitRepo.Close()
 
 	if err = repo_module.UpdateRepoSize(ctx, repo); err != nil {
@@ -222,8 +223,6 @@ func pushQueueHandleUpdates(optsList []*repo_module.PushUpdateOptions) error {
 	if err := repo_model.UpdateRepositoryUpdatedTime(ctx, repo.ID, time.Now()); err != nil {
 		return fmt.Errorf("UpdateRepositoryUpdatedTime: %w", err)
 	}
-
-	refreshMultiPackIndex(ctx, repo)
 	return nil
 }
 
@@ -232,8 +231,8 @@ func packMaintenanceLockKey(repoID int64) string {
 	return fmt.Sprintf("repo_pack_maintenance_%d", repoID)
 }
 
-func refreshMultiPackIndex(ctx context.Context, repo *repo_model.Repository) {
-	if setting.Git.MultiPackIndexPacks <= 0 {
+func repackGeometric(ctx context.Context, repo *repo_model.Repository) {
+	if setting.Git.GeometricRepackPacks <= 0 {
 		return
 	}
 	locked, release, err := globallock.TryLock(ctx, packMaintenanceLockKey(repo.ID))
@@ -247,12 +246,12 @@ func refreshMultiPackIndex(ctx context.Context, repo *repo_model.Repository) {
 		log.Error("PacksOutsideMultiPackIndex %s: %v", repo.FullName(), err)
 		return
 	}
-	if outside < setting.Git.MultiPackIndexPacks {
+	if outside < setting.Git.GeometricRepackPacks {
 		return
 	}
 
-	if err := git.WriteMultiPackIndex(ctx, repo); err != nil {
-		log.Error("WriteMultiPackIndex %s: %v", repo.FullName(), err)
+	if err := git.RepackGeometric(ctx, repo); err != nil {
+		log.Error("RepackGeometric %s: %v", repo.FullName(), err)
 	}
 }
 

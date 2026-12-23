@@ -12,9 +12,13 @@ import (
 	"syscall"
 )
 
+func createUploadFile(dir string) (*os.File, error) {
+	return os.CreateTemp(dir, "upload-*")
+}
+
 // syncRenamed makes the name of a renamed file survive a power loss: its folder holds the name,
 // and the folders up to root may be new.
-func syncRenamed(root, path string) error {
+func syncRenamed(_ *os.File, root, path string) error {
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
 		d, err := os.Open(dir)
 		if err != nil {

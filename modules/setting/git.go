@@ -32,7 +32,7 @@ var Git = struct {
 	DisableCoreProtectNTFS        bool
 	DisablePartialClone           bool
 	DiffRenameSimilarityThreshold string
-	MultiPackIndexPacks           int
+	GeometricRepackPacks          int
 	PrestartPoolSize              int
 	Timeout                       struct {
 		Migrate int

@@ -56,6 +56,7 @@ func PacksOutsideMultiPackIndex(repo RepositoryFacade) (int, error) {
 	return max(packs-indexed, 0), nil
 }
 
-func WriteMultiPackIndex(ctx context.Context, repo RepositoryFacade) error {
-	return gitcmd.NewCommand("multi-pack-index", "write").WithRepo(repo).RunWithStderr(ctx)
+// RepackGeometric merges the smaller packs and writes a multi-pack-index over all of them. A fetch slows with every pack, index or not.
+func RepackGeometric(ctx context.Context, repo RepositoryFacade) error {
+	return gitcmd.NewCommand("repack", "-d", "--geometric=2", "--write-midx").WithRepo(repo).RunWithStderr(ctx)
 }
