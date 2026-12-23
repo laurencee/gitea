@@ -178,7 +178,14 @@ func DownloadHandler(ctx *context.Context) {
 	}
 
 	ctx.Resp.WriteHeader(statusCode)
-	if written, err := io.CopyN(ctx.Resp, content, contentLength); err != nil {
+	// Go's HTTP/2 server handles each write separately at a fixed cost, so write more at once than io.Copy does
+	const maxWriteSize = 256 * 1024 // larger writes gave no further gain
+	buf := make([]byte, max(1, min(contentLength, maxWriteSize)))
+	written, err := io.CopyBuffer(ctx.Resp, io.LimitReader(content, contentLength), buf)
+	if err == nil && written < contentLength {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
 		log.Error("Error whilst copying LFS OID[%s] to the response after %d bytes. Error: %v", meta.Oid, written, err)
 	}
 }
