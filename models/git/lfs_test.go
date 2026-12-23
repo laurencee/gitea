@@ -20,7 +20,33 @@ import (
 	"gitea.dev/modules/timeutil"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestGetLFSMetaObjectsByOIDs(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := t.Context()
+	var oids []string
+	for i := range db.DefaultMaxInSize + 1 {
+		p, err := lfs.GeneratePointer(bytes.NewReader([]byte(strconv.Itoa(i))))
+		require.NoError(t, err)
+		_, err = git_model.NewLFSMetaObject(ctx, 1, p)
+		require.NoError(t, err)
+		oids = append(oids, p.Oid)
+	}
+	other, err := lfs.GeneratePointer(bytes.NewReader([]byte("other repo")))
+	require.NoError(t, err)
+	_, err = git_model.NewLFSMetaObject(ctx, 2, other)
+	require.NoError(t, err)
+
+	objects, err := git_model.GetLFSMetaObjectsByOIDs(ctx, 1, append(oids, oids[0], other.Oid))
+	require.NoError(t, err)
+	require.Len(t, objects, len(oids))
+	for _, oid := range oids {
+		require.Contains(t, objects, oid)
+		assert.Equal(t, int64(1), objects[oid].RepositoryID)
+	}
+}
 
 func TestIterateLFSMetaObjectsForRepoUpdatesDoNotSkip(t *testing.T) {
 	assert.NoError(t, unittest.PrepareTestDatabase())

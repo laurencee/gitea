@@ -16,6 +16,7 @@ import (
 	user_model "gitea.dev/models/user"
 	"gitea.dev/modules/git"
 	"gitea.dev/modules/git/gitcmd"
+	"gitea.dev/modules/globallock"
 	"gitea.dev/modules/log"
 	repo_module "gitea.dev/modules/repository"
 	"gitea.dev/services/audit"
@@ -87,9 +88,14 @@ func GitGcRepos(ctx context.Context, timeout time.Duration, args gitcmd.TrustedC
 // GitGcRepo calls 'git gc' to remove unnecessary files and optimize the local repository
 func GitGcRepo(ctx context.Context, repo *repo_model.Repository, timeout time.Duration, args gitcmd.TrustedCmdArgs) error {
 	log.Trace("Running git gc on %-v", repo)
+	release, err := globallock.Lock(ctx, packMaintenanceLockKey(repo.ID))
+	if err != nil {
+		log.Error("Unable to lock %-v for garbage collection: %v", repo, err)
+		return err
+	}
+	defer release()
 	command := gitcmd.NewCommand("gc").AddArguments(args...)
 	var stdout string
-	var err error
 	stdout, _, err = command.WithRepo(repo).RunStdString(ctx)
 	if err != nil {
 		log.Error("Repository garbage collection failed for %-v. Stdout: %s\nError: %v", repo, stdout, err)

@@ -6,6 +6,7 @@ package private
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 
 	"gitea.dev/modules/git"
@@ -100,7 +101,14 @@ func HookPreReceive(ctx context.Context, ownerName, repoName string, opts HookOp
 
 // HookPostReceive updates services and users
 func HookPostReceive(ctx context.Context, ownerName, repoName string, opts HookOptions) (*HookPostReceiveResult, ResponseExtra) {
+	return HookPostReceiveWithTransport(ctx, ownerName, repoName, opts, nil)
+}
+
+func HookPostReceiveWithTransport(ctx context.Context, ownerName, repoName string, opts HookOptions, transport http.RoundTripper) (*HookPostReceiveResult, ResponseExtra) {
 	req := newInternalRequestAPIForHooks(ctx, "post-receive", ownerName, repoName, opts)
+	if transport != nil {
+		req.SetTransport(transport)
+	}
 	return requestJSONResp(req, &HookPostReceiveResult{})
 }
 

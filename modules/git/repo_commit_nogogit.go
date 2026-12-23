@@ -107,14 +107,13 @@ func (repo *Repository) getCommitWithBatch(batch CatFileBatch, id ObjectID) (*Co
 
 // ConvertToGitID returns a git object ID from the git ref, it doesn't guarantee the returned ID really exists
 func (repo *Repository) ConvertToGitID(ctx context.Context, ref string) (ObjectID, error) {
-	objectFormat, err := repo.GetObjectFormat(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if IsStringValidObjectID(objectFormat, ref) {
-		id, err := NewIDFromString(ref)
-		if err == nil {
-			return id, nil
+	if IsStringValidObjectID(nil, ref) {
+		objectFormat, err := repo.GetObjectFormat(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(ref) == objectFormat.FullLength() {
+			return NewIDFromString(ref)
 		}
 	}
 

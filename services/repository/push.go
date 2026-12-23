@@ -15,6 +15,7 @@ import (
 	repo_model "gitea.dev/models/repo"
 	user_model "gitea.dev/models/user"
 	"gitea.dev/modules/git"
+	"gitea.dev/modules/globallock"
 	"gitea.dev/modules/graceful"
 	"gitea.dev/modules/log"
 	"gitea.dev/modules/process"
@@ -222,7 +223,37 @@ func pushQueueHandleUpdates(optsList []*repo_module.PushUpdateOptions) error {
 		return fmt.Errorf("UpdateRepositoryUpdatedTime: %w", err)
 	}
 
+	refreshMultiPackIndex(ctx, repo)
 	return nil
+}
+
+// git gc deletes the packs that a multi-pack-index written at the same time would name.
+func packMaintenanceLockKey(repoID int64) string {
+	return fmt.Sprintf("repo_pack_maintenance_%d", repoID)
+}
+
+func refreshMultiPackIndex(ctx context.Context, repo *repo_model.Repository) {
+	if setting.Git.MultiPackIndexPacks <= 0 {
+		return
+	}
+	locked, release, err := globallock.TryLock(ctx, packMaintenanceLockKey(repo.ID))
+	if err != nil || !locked {
+		return
+	}
+	defer release()
+
+	outside, err := git.PacksOutsideMultiPackIndex(repo)
+	if err != nil {
+		log.Error("PacksOutsideMultiPackIndex %s: %v", repo.FullName(), err)
+		return
+	}
+	if outside < setting.Git.MultiPackIndexPacks {
+		return
+	}
+
+	if err := git.WriteMultiPackIndex(ctx, repo); err != nil {
+		log.Error("WriteMultiPackIndex %s: %v", repo.FullName(), err)
+	}
 }
 
 func getCompareURL(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, objectFormat git.ObjectFormat, commits []*repo_module.PushCommit, opts *repo_module.PushUpdateOptions) string {
@@ -269,16 +300,19 @@ func pushNewBranch(ctx context.Context, repo *repo_model.Repository, gitRepo *gi
 }
 
 func pushUpdateBranch(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, pusher *user_model.User, opts *repo_module.PushUpdateOptions, newCommit *git.Commit) ([]*git.Commit, error) {
-	l, err := newCommit.CommitsBeforeUntil(ctx, gitRepo, git.RefNameFromCommit(opts.OldCommitID))
+	l, fastForward, err := gitRepo.PushedCommits(ctx, newCommit.ID, opts.OldCommitID)
 	if err != nil {
-		return nil, fmt.Errorf("newCommit.CommitsBeforeUntil: %w", err)
+		return nil, fmt.Errorf("PushedCommits: %w", err)
 	}
 
 	branch := opts.RefFullName.BranchName()
 
-	isForcePush, err := newCommit.IsForcePush(ctx, gitRepo, opts.OldCommitID)
-	if err != nil {
-		log.Error("IsForcePush %s:%s failed: %v", repo.FullName(), branch, err)
+	var isForcePush bool
+	if !fastForward {
+		isForcePush, err = newCommit.IsForcePush(ctx, gitRepo, opts.OldCommitID)
+		if err != nil {
+			log.Error("IsForcePush %s:%s failed: %v", repo.FullName(), branch, err)
+		}
 	}
 
 	// only update branch can trigger pull request task because the pull request hasn't been created yet when creating a branch

@@ -44,8 +44,14 @@ func testGitSmartHTTP(t *testing.T, u *url.URL) {
 		contains     string
 	}{
 		{
-			path: "user2/repo1/info/refs",
-			code: http.StatusOK,
+			path:     "user2/repo1/info/refs",
+			code:     http.StatusOK,
+			contains: "\trefs/heads/master\n",
+		},
+		{
+			path:     "user2/repo2/objects/info/packs",
+			code:     http.StatusOK,
+			contains: "P pack-a2f7ad943b3d857eb3ebdb4b35eeef38f63cf5d2.pack\n",
 		},
 		{
 			method: "HEAD",

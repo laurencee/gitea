@@ -90,15 +90,21 @@ func (l *LocalStorage) Save(path string, r io.Reader, size int64) (int64, error)
 	}()
 
 	n, err := io.Copy(tmp, r)
+	if err == nil {
+		// The caller reports the file as stored, so it must survive a power loss.
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		return 0, err
 	}
 
-	if err := tmp.Close(); err != nil {
+	if err := util.RenameWithRetry(tmp.Name(), p); err != nil {
 		return 0, err
 	}
-
-	if err := util.RenameWithRetry(tmp.Name(), p); err != nil {
+	if err := syncRenamed(l.dir, p); err != nil {
 		return 0, err
 	}
 	// Golang's tmp file (os.CreateTemp) always have 0o600 mode, so we need to change the file to follow the umask (as what Create/MkDir does)

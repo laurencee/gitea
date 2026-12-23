@@ -11,9 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -93,11 +93,6 @@ func (rc *requestContext) DownloadLink(p lfs_module.Pointer) string {
 // UploadLink builds a URL to upload the object.
 func (rc *requestContext) UploadLink(p lfs_module.Pointer) string {
 	return rc.RepoGitURL + "/info/lfs/objects/" + url.PathEscape(p.Oid) + "/" + strconv.FormatInt(p.Size, 10)
-}
-
-// VerifyLink builds a URL for verifying the object.
-func (rc *requestContext) VerifyLink(p lfs_module.Pointer) string {
-	return rc.RepoGitURL + "/info/lfs/verify"
 }
 
 // CheckAcceptMediaType checks if the client accepts the LFS media type.
@@ -225,6 +220,23 @@ func BatchHandler(ctx *context.Context) {
 
 	var responseObjects []*lfs_module.ObjectResponse
 
+	var metas map[string]*git_model.LFSMetaObject
+	if len(br.Objects) > 1 {
+		oids := make([]string, 0, len(br.Objects))
+		for _, p := range br.Objects {
+			if p.IsValid() {
+				oids = append(oids, p.Oid)
+			}
+		}
+		var err error
+		metas, err = git_model.GetLFSMetaObjectsByOIDs(ctx, repository.ID, oids)
+		if err != nil {
+			log.Error("Unable to get LFS metadata for %s/%s: %v", rc.User, rc.Repo, err)
+			writeStatus(ctx, http.StatusInternalServerError)
+			return
+		}
+	}
+
 	for _, p := range br.Objects {
 		if !p.IsValid() {
 			responseObjects = append(responseObjects, buildObjectResponse(rc, p, false, false, &lfs_module.ObjectError{
@@ -234,18 +246,22 @@ func BatchHandler(ctx *context.Context) {
 			continue
 		}
 
-		exists, err := contentStore.Exists(p)
+		// A stored file of the wrong size is not the object: it is offered for upload again, not for download.
+		exists, err := contentStore.Verify(p)
 		if err != nil {
 			log.Error("Unable to check if LFS object with ID '%s' exists for %s/%s. Error: %v", p.Oid, rc.User, rc.Repo, err)
 			writeStatus(ctx, http.StatusInternalServerError)
 			return
 		}
 
-		meta, err := git_model.GetLFSMetaObjectByOid(ctx, repository.ID, p.Oid)
-		if err != nil && err != git_model.ErrLFSObjectNotExist {
-			log.Error("Unable to get LFS MetaObject [%s] for %s/%s. Error: %v", p.Oid, rc.User, rc.Repo, err)
-			writeStatus(ctx, http.StatusInternalServerError)
-			return
+		meta := metas[p.Oid]
+		if metas == nil {
+			meta, err = git_model.GetLFSMetaObjectByOid(ctx, repository.ID, p.Oid)
+			if err != nil && err != git_model.ErrLFSObjectNotExist {
+				log.Error("Unable to get LFS MetaObject [%s] for %s/%s. Error: %v", p.Oid, rc.User, rc.Repo, err)
+				writeStatus(ctx, http.StatusInternalServerError)
+				return
+			}
 		}
 
 		if meta != nil && p.Size != meta.Size {
@@ -325,8 +341,21 @@ func UploadHandler(ctx *context.Context) {
 
 	uploadOrVerify := func() error {
 		contentStore := lfs_module.NewContentStore()
-		stat, err := contentStore.Stat(p)
-		if stat != nil {
+		info, err := contentStore.Stat(p)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		stored := err == nil && info.Size() == p.Size
+		if err == nil && !stored {
+			// A stored file of another size is replaced below, and some stores replace it before the upload is checked.
+			// A repository that recorded the object with the size of the stored file shows that this request is the wrong one.
+			if recorded, err := git_model.ExistsLFSObjectOfSize(ctx, p.Oid, info.Size()); err != nil {
+				return err
+			} else if recorded {
+				return lfs_module.ErrSizeMismatch
+			}
+		}
+		if stored {
 			// The bytes already exist in the content store. Only skip proof of
 			// possession when the object is already linked to *this* repo; never
 			// trust cross-repo access (ctx.Doer is the repo owner for deploy keys),
@@ -359,14 +388,9 @@ func UploadHandler(ctx *context.Context) {
 				_, err = git_model.NewLFSMetaObject(ctx, repository.ID, p)
 				return err
 			}
-		} else if errors.Is(err, fs.ErrNotExist) {
-			// not exist, store it into the store
-			if err := contentStore.Put(p, ctx.Req.Body); err != nil {
-				log.Error("Error putting LFS MetaObject [%s] into content store. Error: %v", p.Oid, err)
-				return err
-			}
-		} else {
-			log.Error("Unable to check LFS OID[%s] stat. Error: %v", p.Oid, err)
+		} else if err := contentStore.Put(p, ctx.Req.Body); err != nil {
+			// Missing, or of the wrong size and so not this object.
+			log.Error("Error putting LFS MetaObject [%s] into content store. Error: %v", p.Oid, err)
 			return err
 		}
 		return registerUpload(ctx, repository.ID, p)
@@ -514,12 +538,7 @@ func buildObjectResponse(rc *requestContext, pointer lfs_module.Pointer, downloa
 			rep.Actions["upload"] = lfs_module.NewLink(rc.UploadLink(pointer)).
 				WithHeader("Authorization", rc.Authorization).
 				WithHeader("Transfer-Encoding", "chunked")
-
-			// "Accept" header is the workaround for git-lfs < 2.8.0 (before 2019).
-			// This workaround could be removed in the future: https://github.com/git-lfs/git-lfs/issues/3662
-			rep.Actions["verify"] = lfs_module.NewLink(rc.VerifyLink(pointer)).
-				WithHeader("Authorization", rc.Authorization).
-				WithHeader("Accept", lfs_module.AcceptHeader)
+			// No "verify" action: UploadHandler checks size and hash and registers the object before it answers.
 		}
 	}
 	return rep

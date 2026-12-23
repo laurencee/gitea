@@ -321,10 +321,7 @@ func TestAPILFSBatch(t *testing.T) {
 			assert.NotNil(t, ul)
 			assert.NotEmpty(t, ul.Href)
 			assert.Equal(t, "chunked", ul.Header["Transfer-Encoding"], "git-lfs client needs Transfer-Encoding to do chunked transfer")
-			assert.Contains(t, br.Objects[0].Actions, "verify")
-			vl := br.Objects[0].Actions["verify"]
-			assert.NotNil(t, vl)
-			assert.NotEmpty(t, vl.Href)
+			assert.NotContains(t, br.Objects[0].Actions, "verify")
 		})
 	})
 }
@@ -382,6 +379,22 @@ func TestAPILFSUpload(t *testing.T) {
 		// Cleanup
 		err = contentStore.ObjectStorage.Delete(p.RelativePath())
 		assert.NoError(t, err)
+	})
+
+	t.Run("WrongSizeInStore", func(t *testing.T) {
+		defer tests.PrintCurrentTest(t)()
+
+		p := lfs.Pointer{Oid: "7b6fcddc77713d171b7a03a882f71d30ea11b4af22074b8933feedcba547d357", Size: 6}
+		contentStore := lfs.NewContentStore()
+		_, err := contentStore.ObjectStorage.Save(p.RelativePath(), strings.NewReader("dum"), 3)
+		assert.NoError(t, err)
+
+		session.MakeRequest(t, newRequest(t, p, "dummy6"), http.StatusOK)
+		resp := session.MakeRequest(t, newRequest(t, lfs.Pointer{Oid: p.Oid, Size: 3}, "dum"), http.StatusUnprocessableEntity)
+		assert.Contains(t, resp.Body.String(), lfs.ErrSizeMismatch.Error())
+		stat, err := contentStore.ObjectStorage.Stat(p.RelativePath())
+		assert.NoError(t, err)
+		assert.Equal(t, p.Size, stat.Size())
 	})
 
 	t.Run("MetaAlreadyExists", func(t *testing.T) {

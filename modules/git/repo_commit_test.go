@@ -113,15 +113,23 @@ func TestRepository_CommitsBetween(t *testing.T) {
 		OldID           RefName
 		NewID           RefName
 		ExpectedCommits int
+		FastForward     bool
 	}{
-		{"fdc1b615bdcff0f0658b216df0c9209e5ecb7c78", "78a445db1eac62fe15e624e1137965969addf344", 1}, // com1 -> com2
-		{"78a445db1eac62fe15e624e1137965969addf344", "fdc1b615bdcff0f0658b216df0c9209e5ecb7c78", 0}, // reset HEAD~, com2 -> com1
-		{"78a445db1eac62fe15e624e1137965969addf344", "a78e5638b66ccfe7e1b4689d3d5684e42c97d7ca", 1}, // com2 -> com2_new
+		{"fdc1b615bdcff0f0658b216df0c9209e5ecb7c78", "78a445db1eac62fe15e624e1137965969addf344", 1, true},  // com1 -> com2
+		{"78a445db1eac62fe15e624e1137965969addf344", "fdc1b615bdcff0f0658b216df0c9209e5ecb7c78", 0, false}, // reset HEAD~, com2 -> com1
+		{"78a445db1eac62fe15e624e1137965969addf344", "a78e5638b66ccfe7e1b4689d3d5684e42c97d7ca", 1, false}, // com2 -> com2_new
 	}
 	for i, c := range cases {
 		commits, err := bareRepo1.CommitsBetween(t.Context(), c.NewID, c.OldID, -1)
 		assert.NoError(t, err)
 		assert.Len(t, commits, c.ExpectedCommits, "case %d", i)
+		pushed, fastForward, err := bareRepo1.PushedCommits(t.Context(), MustIDFromString(c.NewID.String()), c.OldID.String())
+		require.NoError(t, err)
+		require.Len(t, pushed, len(commits))
+		for j, commit := range commits {
+			assert.Equal(t, commit.ID, pushed[j].ID)
+		}
+		assert.Equal(t, c.FastForward, fastForward)
 	}
 }
 
@@ -147,6 +155,35 @@ func TestGetRefCommitID(t *testing.T) {
 		if assert.NoError(t, err) {
 			assert.Equal(t, testCase.ExpectedCommitID, commitID)
 		}
+		id, err := bareRepo1.ConvertToGitID(t.Context(), testCase.Ref)
+		require.NoError(t, err)
+		assert.Equal(t, testCase.ExpectedCommitID, id.String())
+	}
+
+	_, err = bareRepo1.ConvertToGitID(t.Context(), "refs/heads/not-present")
+	assert.True(t, IsErrNotExist(err))
+	unknown := strings.Repeat("a", Sha1ObjectFormat.FullLength())
+	id, err := bareRepo1.ConvertToGitID(t.Context(), unknown)
+	require.NoError(t, err)
+	assert.Equal(t, unknown, id.String())
+
+	if !DefaultFeatures().UsingGogit {
+		repo, err := OpenRepository(t.Context(), mockRepository("repo1_bare_sha256"))
+		require.NoError(t, err)
+		defer repo.Close()
+
+		const tip = "9433b2a62b964c17a4485ae180f45f595d3e69d31b786087775e28c6b6399df0"
+		commit, err := repo.GetCommit(t.Context(), tip[:Sha1ObjectFormat.FullLength()])
+		require.NoError(t, err)
+		assert.Equal(t, tip, commit.ID.String())
+		id, err := repo.ConvertToGitID(t.Context(), tip[:Sha1ObjectFormat.FullLength()])
+		require.NoError(t, err)
+		assert.Equal(t, tip, id.String())
+
+		unknown := strings.Repeat("a", Sha256ObjectFormat.FullLength())
+		id, err = repo.ConvertToGitID(t.Context(), unknown)
+		require.NoError(t, err)
+		assert.Equal(t, unknown, id.String())
 	}
 }
 

@@ -33,6 +33,10 @@ func GetBranchCommitID(ctx context.Context, repo RepositoryFacade, branch string
 	return gitRepo.GetBranchCommitID(ctx, branch)
 }
 
+func (repo *Repository) SetDefaultBranch(ctx context.Context, name string) error {
+	return SetDefaultBranch(ctx, repo, name)
+}
+
 // SetDefaultBranch sets default branch of repository.
 func SetDefaultBranch(ctx context.Context, repo RepositoryFacade, name string) error {
 	_, _, err := gitcmd.NewCommand("symbolic-ref", "HEAD").

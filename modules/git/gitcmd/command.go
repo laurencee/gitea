@@ -21,6 +21,8 @@ import (
 	"gitea.dev/modules/log"
 	"gitea.dev/modules/process"
 	"gitea.dev/modules/util"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // TrustedCmdArgs returns the trusted arguments for git command.
@@ -53,7 +55,8 @@ type Command struct {
 	cmdFinished  func()
 	cmdStartTime time.Time
 
-	pipelineFunc func(Context) error
+	pipelineFunc    func(Context) error
+	receiveHookPipe func(context.Context, io.Reader, io.Writer) error
 
 	parentPipeFiles   []*os.File
 	parentPipeReaders []*os.File
@@ -68,6 +71,10 @@ type Command struct {
 	cmdStderr io.Writer
 
 	cmdManagedStderr *bytes.Buffer
+
+	prestarted         *prestarted
+	prestartStopCancel func() bool
+	prestartCopies     errgroup.Group
 }
 
 func logArgSanitize(arg string) string {
@@ -468,7 +475,65 @@ func (c *Command) Start(ctx context.Context) (retErr error) {
 		c.closePipeFiles(c.parentPipeFiles)
 		return nil
 	})
+	if c.receiveHookPipe != nil && c.pipelineFunc != nil {
+		return errors.New("receive hook pipe requires its own pipeline")
+	}
+	if c.startPrestarted() {
+		return nil
+	}
+	if c.receiveHookPipe != nil {
+		return c.startWithReceiveHookPipe()
+	}
 	return c.cmd.Start()
+}
+
+func (c *Command) WithReceiveHookPipe(serve func(context.Context, io.Reader, io.Writer) error) *Command {
+	c.receiveHookPipe = serve
+	return c
+}
+
+func (c *Command) startWithReceiveHookPipe() error {
+	childIn, replies, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer childIn.Close()
+	requests, childOut, err := os.Pipe()
+	if err != nil {
+		replies.Close()
+		return err
+	}
+	defer childOut.Close()
+
+	// Cancellation must be able to kill Git before closing a synchronous Windows pipe.
+	if err := c.startReceivePack(childIn, childOut); err != nil {
+		requests.Close()
+		replies.Close()
+		return err
+	}
+	c.pipelineFunc = func(ctx Context) error {
+		defer requests.Close()
+		defer replies.Close()
+		return c.receiveHookPipe(ctx, requests, replies)
+	}
+	return nil
+}
+
+func (c *Command) startReceivePack(in, out *os.File) error {
+	handles, err := inheritHookPipe(c.cmd.Cmd, in, out)
+	if err != nil {
+		return err
+	}
+	c.cmd.Env = append(c.cmd.Env, receiveHookPipeEnv(handles)...)
+	return c.cmd.Start()
+}
+
+func receiveHookPipeEnv(handles string) []string {
+	return []string{
+		"GIT_RECEIVE_HOOK_PIPE=" + handles,
+		"GIT_RECEIVE_HOOK_PIPE_COMMANDS=1",
+		"GIT_RECEIVE_HOOK_PIPE_HOOKS=pre-receive update post-receive",
+	}
 }
 
 func (c *Command) closePipeFiles(files []*os.File) {
@@ -502,7 +567,7 @@ func (c *Command) Wait() error {
 
 		// after the pipeline function returns, we can safely close the pipes, then wait for the command to exit
 		c.closePipeFiles(c.parentPipeFiles)
-		errWait := c.cmd.Wait()
+		errWait := c.waitProcess()
 		errCause := context.Cause(c.cmdCtx) // in case the cause is set during Wait(), get the final cancel cause
 
 		if unwrapped, ok := UnwrapPipelineError(errCause); ok {
@@ -522,7 +587,7 @@ func (c *Command) Wait() error {
 	}
 
 	// there might be other goroutines using the context or pipes, so we just wait for the command to finish
-	errWait := c.cmd.Wait()
+	errWait := c.waitProcess()
 	elapsed := time.Since(c.cmdStartTime)
 	if elapsed > time.Second {
 		log.Debug("slow git.Command.Run: %s (%s)", c, elapsed) // TODO: no need to log this for long-running commands

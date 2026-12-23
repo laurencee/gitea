@@ -37,6 +37,8 @@ func (o ObjectType) Bytes() []byte {
 }
 
 func (repo *Repository) GetObjectFormat(ctx context.Context) (ObjectFormat, error) {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
 	if repo.objectFormatCache != nil {
 		return repo.objectFormatCache, nil
 	}

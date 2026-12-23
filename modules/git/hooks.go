@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 
 	"gitea.dev/modules/git/gitrepo"
 	"gitea.dev/modules/setting"
@@ -152,6 +153,44 @@ func createDelegateHooks(hookDir string) (err error) {
 	}
 
 	return nil
+}
+
+// Only the unmodified dispatcher with a single Gitea delegate can be replaced.
+func IsStandardReceiveHook(repo RepositoryFacade, name string) bool {
+	return isStandardReceiveHook(filepath.Join(gitrepo.RepoLocalPath(repo), "hooks"), name)
+}
+
+func isStandardReceiveHook(dir, name string) bool {
+	names, dispatchers, delegates := getHookTemplates()
+	i := slices.Index(names, name)
+	if i < 0 || delegates[i] == "" {
+		return false
+	}
+	path := filepath.Join(dir, name)
+	for _, d := range []string{dir, path + ".d"} {
+		if info, err := os.Lstat(d); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if _, err := os.Lstat(path + ".exe"); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	entries, err := os.ReadDir(path + ".d")
+	if err != nil || len(entries) != 1 || entries[0].Name() != "gitea" {
+		return false
+	}
+
+	matches := func(file, want string) bool {
+		info, err := os.Lstat(file)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(want)) || !checkExecutable(file) {
+			return false
+		}
+		content, err := os.ReadFile(file)
+		return err == nil && string(content) == want
+	}
+	return matches(path, dispatchers[i]) && matches(filepath.Join(path+".d", "gitea"), delegates[i])
 }
 
 func checkExecutable(filename string) bool {

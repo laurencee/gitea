@@ -285,6 +285,18 @@ func checkBranchName(ctx context.Context, gitRepo *git.Repository, name string) 
 	return err
 }
 
+type BranchSyncGit interface {
+	GetBranchCommitID(context.Context, string) (string, error)
+	GetCommit(context.Context, string) (*git.Commit, error)
+	SetDefaultBranch(context.Context, string) error
+}
+
+type branchSyncKey struct{ repoID int64 }
+
+func WithBranchSyncGit(ctx context.Context, repoID int64, bind func(*git.Repository) BranchSyncGit) context.Context {
+	return context.WithValue(ctx, branchSyncKey{repoID}, bind)
+}
+
 // SyncBranchesToDB sync the branch information in the database.
 // It will check whether the branches of the repository have never been synced before.
 // If so, it will sync all branches of the repository.
@@ -310,9 +322,13 @@ func SyncBranchesToDB(ctx context.Context, repo *repo_model.Repository, pusherID
 	}
 	defer releaser()
 
+	var branches BranchSyncGit = gitRepo
+	if bind, ok := ctx.Value(branchSyncKey{repo.ID}).(func(*git.Repository) BranchSyncGit); ok {
+		branches = bind(gitRepo)
+	}
 	wasEmpty, oldDefaultBranch := repo.IsEmpty, repo.DefaultBranch
 	err = db.WithTx(ctx, func(ctx context.Context) error {
-		if err := syncDefaultBranch(ctx, repo, gitRepo); err != nil {
+		if err := syncDefaultBranch(ctx, repo, branches); err != nil {
 			return err
 		}
 		dbBranches, err := git_model.GetBranches(ctx, repo.ID, branchNames, true)
@@ -347,7 +363,7 @@ func SyncBranchesToDB(ctx context.Context, repo *repo_model.Repository, pusherID
 
 		for _, branchName := range branchNames {
 			branch, existInDb := dbBranchMap[branchName]
-			commit, err := gitRepo.GetCommit(ctx, git.RefNameFromBranch(branchName).String())
+			commit, err := branches.GetCommit(ctx, git.RefNameFromBranch(branchName).String())
 			if git.IsErrNotExist(err) {
 				if existInDb && !branch.IsDeleted {
 					if err := git_model.MarkBranchAsDeleted(ctx, repo.ID, branchName, pusherID); err != nil {
@@ -391,14 +407,14 @@ func SyncBranchesToDB(ctx context.Context, repo *repo_model.Repository, pusherID
 		return err
 	}
 	if !wasEmpty && repo.DefaultBranch == oldDefaultBranch && slices.Contains(branchNames, repo.DefaultBranch) {
-		if err := git.SetDefaultBranch(ctx, repo, repo.DefaultBranch); err != nil {
+		if err := branches.SetDefaultBranch(ctx, repo.DefaultBranch); err != nil {
 			log.Error("SyncBranchesToDB: set HEAD of %s: %v", repo.FullName(), err)
 		}
 	}
 	return nil
 }
 
-func syncDefaultBranch(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository) error {
+func syncDefaultBranch(ctx context.Context, repo *repo_model.Repository, gitRepo BranchSyncGit) error {
 	freshRepo, err := repo_model.GetRepositoryByID(ctx, repo.ID) // read under the lock, another push may have changed it meanwhile
 	if err != nil {
 		return err
@@ -416,7 +432,7 @@ func syncDefaultBranch(ctx context.Context, repo *repo_model.Repository, gitRepo
 }
 
 // findDefaultBranch matches GitLab's Gitaly GetDefaultBranch
-func findDefaultBranch(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository) (string, error) {
+func findDefaultBranch(ctx context.Context, repo *repo_model.Repository, gitRepo BranchSyncGit) (string, error) {
 	for _, branch := range []string{repo.DefaultBranch, "main", "master"} {
 		if _, err := gitRepo.GetBranchCommitID(ctx, branch); err == nil {
 			return branch, nil

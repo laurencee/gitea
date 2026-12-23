@@ -6,8 +6,10 @@ package repo
 
 import (
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"regexp"
@@ -410,11 +412,18 @@ func serviceRPC(ctx *context.Context, service string) {
 
 	// set SSH_ORIGINAL_COMMAND to allow pre-receive and post-receive hooks
 	gitCmdEnvs := prepareGitCmdEnvs(ctx, h, "SSH_ORIGINAL_COMMAND="+service)
-	err := cmd.AddArguments(".").
-		WithRepo(h.getStorageRepo()).WithEnv(gitCmdEnvs).
-		WithStdinCopy(reqBody).
-		WithStdoutCopy(ctx.Resp).
-		RunWithStderr(ctx)
+	cmd.AddArguments(".").WithRepo(h.getStorageRepo()).WithEnv(gitCmdEnvs)
+	var err error
+	if service == ServiceTypeReceivePack && !h.isWiki && os.Getenv("GITEA_RECEIVE_HOOK_PIPE") == "1" {
+		var handler http.Handler
+		if server, ok := ctx.Req.Context().Value(http.ServerContextKey).(*http.Server); ok {
+			handler = server.Handler
+		}
+		cmd.WithReceiveHookPipe(h.receiveHookPipe(ctx.Doer, handler))
+		err = runPipedReceive(ctx, cmd, reqBody, ctx.Resp)
+	} else {
+		err = cmd.WithStdinCopy(reqBody).WithStdoutCopy(ctx.Resp).RunWithStderr(ctx)
+	}
 	if err != nil && !gitcmd.IsErrorCanceledOrKilled(err) && !httplib.IsClientOrNetworkError(ctx, err) {
 		log.Error("Fail to serve RPC(%s) for repo %s: %v", service, h.getStorageRepo().LogString(), err)
 	}
@@ -474,13 +483,14 @@ func GetInfoRefs(ctx *context.Context) {
 	setHeaderNoCache(ctx)
 
 	if h.serviceType == "" {
-		// it's said that some legacy git clients will send requests to "/info/refs" without "service" parameter,
-		// although there should be no such case client in the modern days. TODO: not quite sure why we need this UpdateServerInfo logic
-		if err := git.UpdateServerInfo(ctx, repo); err != nil {
-			ctx.ServerError("UpdateServerInfo", err)
+		// Git dumb HTTP: the content of info/refs, produced on request so that pushes need not keep the file current.
+		const format = "--format=%(objectname)%09%(refname)%(if)%(*objectname)%(then)%0a%(*objectname)%09%(refname)^{}%(end)"
+		refs, _, err := gitcmd.NewCommand("for-each-ref", format).WithRepo(repo).RunStdString(ctx)
+		if err != nil {
+			ctx.ServerError("for-each-ref", err)
 			return
 		}
-		h.sendFile(ctx, "text/plain; charset=utf-8", "info/refs")
+		ctx.PlainText(http.StatusOK, refs)
 		return
 	}
 
@@ -540,13 +550,28 @@ func GetTextFile(p string) func(*context.Context) {
 	}
 }
 
-// GetInfoPacks implements Git dumb HTTP
+// GetInfoPacks implements Git dumb HTTP. It lists the packs on request, like info/refs.
 func GetInfoPacks(ctx *context.Context) {
 	h := httpBase(ctx)
-	if h != nil {
-		setHeaderCacheForever(ctx)
-		h.sendFile(ctx, "text/plain; charset=utf-8", "objects/info/packs")
+	if h == nil {
+		return
 	}
+	setHeaderNoCache(ctx)
+
+	entries, err := fs.ReadDir(gitrepo.RepoLocalFS(h.getStorageRepo()), "objects/pack")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		ctx.ServerError("ReadDir", err)
+		return
+	}
+	var packs strings.Builder
+	for _, entry := range entries {
+		// Git writes the index of a pack last and removes it first, so an index means a usable pack.
+		if base, ok := strings.CutSuffix(entry.Name(), ".idx"); ok && strings.HasPrefix(base, "pack-") {
+			packs.WriteString("P " + base + ".pack\n")
+		}
+	}
+	packs.WriteString("\n")
+	ctx.PlainText(http.StatusOK, packs.String())
 }
 
 // GetLooseObject implements Git dumb HTTP

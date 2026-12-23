@@ -28,6 +28,26 @@ func (repo *Repository) GetTagCommitID(ctx context.Context, name string) (string
 
 // GetCommit returns a commit object of by the git ref.
 func (repo *Repository) GetCommit(ctx context.Context, ref string) (*Commit, error) {
+	if !isGogit && DefaultFeatures().SupportCatFileBatchCommand {
+		repo.mu.Lock()
+		unknownFormat := repo.objectFormatCache == nil
+		repo.mu.Unlock()
+		if unknownFormat {
+			// Only Git's resolved ID establishes the format. A full SHA-1 can be a SHA-256 prefix.
+			resolved, err := repo.GetRefCommitID(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
+			id, err := NewIDFromString(resolved)
+			if err != nil {
+				return nil, err
+			}
+			repo.mu.Lock()
+			repo.objectFormatCache = id.Type()
+			repo.mu.Unlock()
+			return repo.getCommit(ctx, id)
+		}
+	}
 	id, err := repo.ConvertToGitID(ctx, ref)
 	if err != nil {
 		return nil, err
@@ -311,6 +331,25 @@ func (repo *Repository) CommitsByFileAndRange(ctx context.Context, opts CommitsB
 		commits = commits[:limit]
 	}
 	return commits, hasMore, err
+}
+
+// A boundary at the old tip proves ancestry using the same revision walk.
+func (repo *Repository) PushedCommits(ctx context.Context, newID ObjectID, oldID string) ([]*Commit, bool, error) {
+	out, _, runErr := gitcmd.NewCommand("rev-list", "--boundary").
+		AddDynamicArguments(oldID + ".." + newID.String()).WithRepo(repo).RunStdBytes(ctx)
+	if runErr != nil {
+		commits, err := repo.CommitsBetween(ctx, newID.RefName(), RefNameFromCommit(oldID), -1)
+		return commits, false, err
+	}
+
+	ids, boundary, _ := bytes.Cut(bytes.TrimSpace(out), []byte("\n-"))
+	commits, err := repo.parsePrettyFormatLogToList(ctx, ids)
+	for line := range bytes.SplitSeq(boundary, []byte("\n-")) {
+		if string(line) == oldID {
+			return commits, true, err
+		}
+	}
+	return commits, false, err
 }
 
 // CommitsBetween returns a list that contains commits between [after, before). After is the first item in the slice.

@@ -6,6 +6,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"gitea.dev/models/db"
 	repo_model "gitea.dev/models/repo"
@@ -135,6 +136,20 @@ func GetLFSMetaObjectByOid(ctx context.Context, repoID int64, oid string) (*LFSM
 	return m, nil
 }
 
+func GetLFSMetaObjectsByOIDs(ctx context.Context, repoID int64, oids []string) (map[string]*LFSMetaObject, error) {
+	metas := make(map[string]*LFSMetaObject, len(oids))
+	for chunk := range slices.Chunk(oids, db.DefaultMaxInSize) {
+		var objects []*LFSMetaObject
+		if err := db.GetEngine(ctx).Where("repository_id = ?", repoID).In("oid", chunk).Find(&objects); err != nil {
+			return nil, err
+		}
+		for _, obj := range objects {
+			metas[obj.Oid] = obj
+		}
+	}
+	return metas, nil
+}
+
 // RemoveLFSMetaObjectByOid removes a LFSMetaObject entry from database by its OID.
 // It may return ErrLFSObjectNotExist or a database error.
 func RemoveLFSMetaObjectByOid(ctx context.Context, repoID int64, oid string) (int64, error) {
@@ -206,6 +221,11 @@ func LFSObjectAccessible(ctx context.Context, user *user_model.User, oid string)
 // ExistsLFSObject checks if a provided Oid exists within the DB
 func ExistsLFSObject(ctx context.Context, oid string) (bool, error) {
 	return db.GetEngine(ctx).Exist(&LFSMetaObject{Pointer: lfs.Pointer{Oid: oid}})
+}
+
+// ExistsLFSObjectOfSize checks if any repository has recorded the object with this size.
+func ExistsLFSObjectOfSize(ctx context.Context, oid string, size int64) (bool, error) {
+	return db.GetEngine(ctx).Where("oid = ? AND size = ?", oid, size).Exist(new(LFSMetaObject))
 }
 
 // LFSAutoAssociate auto associates accessible LFSMetaObjects
