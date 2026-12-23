@@ -5,9 +5,12 @@ package integration
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -17,6 +20,7 @@ import (
 	"gitea.dev/modules/json"
 	"gitea.dev/modules/lfs"
 	"gitea.dev/modules/setting"
+	"gitea.dev/modules/storage"
 	"gitea.dev/modules/test"
 	"gitea.dev/routers/web"
 	"gitea.dev/tests"
@@ -111,6 +115,7 @@ func TestLFSGetObject(t *testing.T) {
 	t.Run("GetLFSZip", testGetLFSZip)
 	t.Run("GetLFSRangeNo", testGetLFSRangeNo)
 	t.Run("GetLFSRange", testGetLFSRange)
+	t.Run("GetLFSRangeLarge", testGetLFSRangeLarge)
 }
 
 func testGetLFSSmall(t *testing.T) {
@@ -200,4 +205,48 @@ func testGetLFSRange(t *testing.T) {
 			}
 		})
 	}
+}
+
+type alphabetReader struct{}
+
+func (alphabetReader) ReadAt(p []byte, off int64) (int, error) {
+	for i := range p {
+		p[i] = 'a' + byte((off+int64(i))%26)
+	}
+	return len(p), nil
+}
+
+type generatedObject struct{ *io.SectionReader }
+
+func (generatedObject) Close() error               { return nil }
+func (generatedObject) Stat() (os.FileInfo, error) { return nil, errors.ErrUnsupported }
+
+// generatedStorage makes up the content, so that a large object needs no disk space
+type generatedStorage struct {
+	storage.ObjectStorage
+	size int64
+}
+
+func (s generatedStorage) Open(string) (storage.Object, error) {
+	return generatedObject{io.NewSectionReader(alphabetReader{}, 0, s.size)}, nil
+}
+
+func testGetLFSRangeLarge(t *testing.T) {
+	const start = 2 * 1024 * 1024 * 1024 // does not fit in 32 bits
+	const size = start + 2
+	defer test.MockVariableValue[storage.ObjectStorage](&storage.LFS, generatedStorage{storage.LFS, size})()
+
+	repo, err := repo_model.GetRepositoryByOwnerAndName(t.Context(), "user2", "repo1")
+	assert.NoError(t, err)
+	oid := strings.Repeat("a", 64)
+	_, err = git_model.NewLFSMetaObject(t.Context(), repo.ID, lfs.Pointer{Oid: oid, Size: size})
+	assert.NoError(t, err)
+	defer git_model.RemoveLFSMetaObjectByOid(t.Context(), repo.ID, oid)
+
+	req := NewRequest(t, "GET", "/user2/repo1.git/info/lfs/objects/"+oid)
+	req.SetBasicAuth("user2", getUserToken(t, "user2", auth.AccessTokenScopeReadRepository))
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, start))
+	resp := MakeRequest(t, req, http.StatusPartialContent)
+	assert.Equal(t, fmt.Sprintf("bytes %d-%d/%d", start, start, size), resp.Header().Get("Content-Range"))
+	assert.Equal(t, string(rune('a'+start%26)), resp.Body.String())
 }

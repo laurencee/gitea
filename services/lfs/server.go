@@ -126,7 +126,7 @@ func DownloadHandler(ctx *context.Context) {
 		match := rangeHeaderRegexp.FindStringSubmatch(rangeHdr)
 		if len(match) > 1 {
 			statusCode = http.StatusPartialContent
-			fromByte, _ = strconv.ParseInt(match[1], 10, 32)
+			fromByte, _ = strconv.ParseInt(match[1], 10, 64)
 
 			if fromByte >= meta.Size {
 				writeStatus(ctx, http.StatusRequestedRangeNotSatisfiable)
@@ -134,7 +134,7 @@ func DownloadHandler(ctx *context.Context) {
 			}
 
 			if match[2] != "" {
-				_toByte, _ := strconv.ParseInt(match[2], 10, 32)
+				_toByte, _ := strconv.ParseInt(match[2], 10, 64)
 				if _toByte >= fromByte && _toByte < toByte {
 					toByte = _toByte
 				}
